@@ -38,3 +38,6 @@ desktop.ini
 infrastructure/mosquitto/data/
 infrastructure/mosquitto/log/
 infrastructure/mosquitto/config/passwd
+
+__pycache__/
+*.py[cod]
