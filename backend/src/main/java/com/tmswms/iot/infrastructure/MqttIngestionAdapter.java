@@ -26,6 +26,8 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
     private final IotService iotService;
     private final ObjectMapper objectMapper;
     private MqttClient client;
+    private final java.util.concurrent.ScheduledExecutorService retryExecutor =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
 
     public MqttIngestionAdapter(MqttProperties properties, IotService iotService, ObjectMapper objectMapper) {
         this.properties = properties;
@@ -51,10 +53,19 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
                 options.setUserName(properties.username());
                 options.setPassword(properties.password() != null ? properties.password().toCharArray() : new char[0]);
             }
+            tryConnect(options);
+        } catch (Exception ex) {
+            log.error("Invalid MQTT configuration: {}", ex.getMessage());
+        }
+    }
+
+    private void tryConnect(MqttConnectOptions options) {
+        try {
             client.connect(options);
             log.info("Connected to MQTT broker at {}", properties.brokerUrl());
         } catch (Exception ex) {
-            log.warn("Failed initial MQTT connection to {} (will keep app running): {}", properties.brokerUrl(), ex.getMessage());
+            log.warn("MQTT connection failed, retrying in 10s: {}", ex.getMessage());
+            retryExecutor.schedule(() -> tryConnect(options), 10, java.util.concurrent.TimeUnit.SECONDS);
         }
     }
 
@@ -114,6 +125,7 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
 
     @PreDestroy
     public void disconnect() {
+        retryExecutor.shutdownNow();
         if (client != null && client.isConnected()) {
             try {
                 client.disconnect();

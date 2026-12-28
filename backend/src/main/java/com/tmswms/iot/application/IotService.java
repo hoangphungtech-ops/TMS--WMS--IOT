@@ -211,7 +211,17 @@ public class IotService {
                     "Device " + deviceId + " reported " + saved.getSpeedKmh() + " km/h (limit " + iotProperties.overspeedKmh() + ")");
         }
 
-        // Geofence breach check (if active geofences exist and vehicle is outside all configured warehouse perimeters)
+        // Geofence exit: alert only on inside -> outside
+        GpsTelemetry previous = trackingService.previousPoint(deviceId, saved.getId()).orElse(null);
+        if (previous != null) {
+            for (Geofence gf : trackingService.activeGeofences()) {
+                if (isInside(gf, previous) && !isInside(gf, saved)) {
+                    raiseAlert(deviceId, vehicle, null, AlertType.GEOFENCE_BREACH, AlertSeverity.WARNING,
+                            "Geofence exit", "Device " + deviceId + " left geofence " + gf.getCode());
+                }
+            }
+        }
+        // Geofence distance log (if active geofences exist and vehicle is outside all configured warehouse perimeters)
         for (Geofence gf : trackingService.activeGeofences()) {
             double distance = TrackingService.haversineMeters(
                     gf.getCenterLat().doubleValue(), gf.getCenterLng().doubleValue(),
@@ -289,6 +299,13 @@ public class IotService {
         alert.setResolvedAt(Instant.now());
         if (alert.getAcknowledgedAt() == null) alert.setAcknowledgedAt(Instant.now());
         return AlertResponse.from(alertRepository.save(alert));
+    }
+
+    private static boolean isInside(Geofence gf, GpsTelemetry point) {
+        return TrackingService.haversineMeters(
+                gf.getCenterLat().doubleValue(), gf.getCenterLng().doubleValue(),
+                point.getLatitude().doubleValue(), point.getLongitude().doubleValue()
+        ) <= gf.getRadiusMeters().doubleValue();
     }
 
     private void raiseAlert(

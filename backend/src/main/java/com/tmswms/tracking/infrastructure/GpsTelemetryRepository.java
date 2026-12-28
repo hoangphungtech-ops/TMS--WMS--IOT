@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface GpsTelemetryRepository extends JpaRepository<GpsTelemetry, Long> {
+    java.util.Optional<GpsTelemetry> findFirstByDeviceIdAndIdLessThanOrderByIdDesc(String deviceId, Long id);
     Optional<GpsTelemetry> findByDeviceIdAndMessageId(String deviceId, String messageId);
     List<GpsTelemetry> findByTripIdOrderByRecordedAtAsc(Long tripId);
     List<GpsTelemetry> findByVehicleIdAndRecordedAtBetweenOrderByRecordedAtAsc(Long vehicleId, Instant from, Instant to);

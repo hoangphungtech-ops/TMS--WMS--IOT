@@ -105,6 +105,11 @@ public class TrackingService {
     }
 
     @Transactional(readOnly = true)
+    public Optional<GpsTelemetry> previousPoint(String deviceId, Long currentId) {
+        return telemetryRepository.findFirstByDeviceIdAndIdLessThanOrderByIdDesc(deviceId, currentId);
+    }
+
+    @Transactional(readOnly = true)
     public List<Geofence> activeGeofences() {
         return geofenceRepository.findByActiveTrue();
     }
