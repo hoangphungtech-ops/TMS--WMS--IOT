@@ -1,0 +1,10 @@
+# Backend service account
+user tmswms_backend
+topic readwrite tmswms/v1/#
+
+# IoT devices / simulator
+user tmswms_device
+topic write tmswms/v1/+/rfid/+/scan
+topic write tmswms/v1/+/gps/+/telemetry
+topic write tmswms/v1/+/devices/+/status
+topic read tmswms/v1/+/devices/+/cmd

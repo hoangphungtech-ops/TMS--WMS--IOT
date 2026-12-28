@@ -26,13 +26,27 @@ services:
     container_name: tms-wms-mosquitto
     restart: unless-stopped
     profiles: ["iot", "full"]
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
     ports:
       - "127.0.0.1:1883:1883"
     volumes:
-      - ./mosquitto/config:/mosquitto/config
-      - ./mosquitto/data:/mosquitto/data
-      - ./mosquitto/log:/mosquitto/log
+      - ./mosquitto/config:/mosquitto/config:ro
+      - mosquitto_auth:/mosquitto/auth:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
     mem_limit: 256m
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mosquitto_pub -h 127.0.0.1 -p 1883 -u \"$$MQTT_USERNAME\" -P \"$$MQTT_PASSWORD\" -t tmswms/v1/HCM01/health -m ok -q 0 >/dev/null 2>&1"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   backend:
     build:
@@ -42,6 +56,8 @@ services:
     profiles: ["full"]
     depends_on:
       mysql:
+        condition: service_healthy
+      mosquitto:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: prod
@@ -53,7 +69,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       MQTT_ENABLED: ${MQTT_ENABLED:-false}
       MQTT_BROKER_URL: tcp://mosquitto:1883
-      APP_CORS_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173}
     ports:
       - "127.0.0.1:8080:8080"
     mem_limit: 768m
@@ -65,7 +83,8 @@ services:
     restart: unless-stopped
     profiles: ["full"]
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3000:80"
     mem_limit: 128m
@@ -73,3 +92,12 @@ services:
 volumes:
   mysql_data:
     name: tms-wms-mysql-data
+  mosquitto_auth:
+    name: tms-wms-mosquitto-auth
+    external: true
+  mosquitto_data:
+    name: tms-wms-mosquitto-data
+    external: true
+  mosquitto_log:
+    name: tms-wms-mosquitto-log
+    external: true

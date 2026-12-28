@@ -69,3 +69,17 @@ input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); bo
 .error-banner { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; padding: 9px 12px; border-radius: 8px; font-size: 13px; }
 .ok-banner { background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.45); color: #6ee7b7; padding: 9px 12px; border-radius: 8px; font-size: 13px; }
 .map-box { height: 420px; width: 100%; border-radius: var(--radius); border: 1px solid var(--border); overflow: hidden; }
+
+@media (max-width: 760px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { position: static; height: auto; flex-direction: row; align-items: center; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .brand, .nav-link { flex: 0 0 auto; white-space: nowrap; }
+  .topbar { min-height: 58px; height: auto; padding: 10px 14px; gap: 10px; flex-wrap: wrap; }
+  .content { padding: 16px 14px; }
+}
+
+@media (max-width: 480px) {
+  .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .map-box { height: 300px; }
+}

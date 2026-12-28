@@ -8,12 +8,18 @@ export const IotPage: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
   const [scans, setScans] = useState<RfidScan[]>([]);
   const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const load = () => {
+    setLoading(true);
+    setErr('');
     Promise.all([
       apiRequest<Device[]>('/api/v1/iot/devices'),
       apiRequest<PageResponse<RfidScan>>('/api/v1/iot/rfid-scans?size=30'),
-    ]).then(([d, s]) => { setDevices(d); setScans(s.content); }).catch((e) => setErr(e.message));
+    ])
+      .then(([d, s]) => { setDevices(d); setScans(s.content); })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => { load(); }, []);
@@ -25,15 +31,16 @@ export const IotPage: React.FC = () => {
           <h1 className="page-title">IoT Devices &amp; RFID Scans</h1>
           <div className="page-sub">ESP32 device registry, heartbeats &amp; idempotent RFID ingestion</div>
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={load}>Refresh</button>
+        <button className="btn btn-ghost btn-sm" onClick={load} disabled={loading}>Refresh</button>
       </div>
       {err && <div className="error-banner">{err}</div>}
+      {loading && <div role="status">Loading IoT devices and RFID scans...</div>}
       <div className="card table-wrap">
         <div style={{ fontWeight: 600, marginBottom: 10 }}>Registered Devices</div>
         <table>
           <thead><tr><th>Device ID</th><th>Type</th><th>Name</th><th>Site</th><th>Firmware</th><th>Status</th><th>Last Heartbeat</th></tr></thead>
           <tbody>
-            {devices.map((d) => (
+            {!loading && devices.map((d) => (
               <tr key={d.id}>
                 <td><strong>{d.deviceId}</strong></td>
                 <td>{d.deviceType}</td>
@@ -44,6 +51,7 @@ export const IotPage: React.FC = () => {
                 <td>{d.lastHeartbeatAt ? new Date(d.lastHeartbeatAt).toLocaleString() : '-'}</td>
               </tr>
             ))}
+            {!loading && devices.length === 0 && <tr><td colSpan={7} style={{ color: '#8ea0bd' }}>No IoT devices registered.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -52,7 +60,7 @@ export const IotPage: React.FC = () => {
         <table>
           <thead><tr><th>Tag</th><th>Device</th><th>Zone / Bin</th><th>Dir</th><th>RSSI</th><th>Status</th><th>Time</th></tr></thead>
           <tbody>
-            {scans.map((s) => (
+            {!loading && scans.map((s) => (
               <tr key={s.id}>
                 <td><strong>{s.rfidTag}</strong></td>
                 <td>{s.deviceId}</td>
@@ -63,7 +71,7 @@ export const IotPage: React.FC = () => {
                 <td>{new Date(s.eventTime).toLocaleString()}</td>
               </tr>
             ))}
-            {scans.length === 0 && <tr><td colSpan={7} style={{ color: '#8ea0bd' }}>No RFID scans ingested yet.</td></tr>}
+            {!loading && scans.length === 0 && <tr><td colSpan={7} style={{ color: '#8ea0bd' }}>No RFID scans ingested yet.</td></tr>}
           </tbody>
         </table>
       </div>

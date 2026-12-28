@@ -3,7 +3,7 @@
 Hệ thống quản lý vận tải (TMS), quản lý kho (WMS) và IoT theo kiến trúc **Modular Monolith**.
 
 ## Kiến trúc & Công nghệ
-- **Backend (`backend/`):** Java 25 LTS, Spring Boot 3.5.9, Spring Security (JWT + RBAC), Spring Data JPA, Flyway, WebSocket/STOMP, Eclipse Paho MQTT, OpenAPI/Swagger, ArchUnit.
+- **Backend (`backend/`):** Java 25 LTS, Spring Boot 4.0.11, Spring Security (JWT + RBAC), Spring Data JPA, Flyway, WebSocket/STOMP, Eclipse Paho MQTT, OpenAPI/Swagger, ArchUnit.
 - **Database:** MySQL 8.4 (`utf8mb4`, volume `tms-wms-mysql-data` được bảo toàn). Migration nguồn chân lý duy nhất: `backend/src/main/resources/db/migration`.
 - **Frontend (`frontend/`):** React 18, TypeScript, Vite, React Router, Leaflet (GPS Tracking).
 - **IoT (`iot/`):** Eclipse Mosquitto v2 (auth + ACL), ESP32 RFID & GPS sketches, Python simulator (`iot/simulator/iot_simulator.py`).
@@ -14,6 +14,11 @@ Hệ thống quản lý vận tải (TMS), quản lý kho (WMS) và IoT theo ki�
 - [ERD & Data Dictionary](docs/architecture/ERD_DATA_DICTIONARY.md)
 - [API & MQTT Contract](docs/api/API_MQTT_CONTRACT.md)
 - [Trạng thái phát triển](docs/DEVELOPMENT_STATUS.md)
+- [Technical audit](docs/TECHNICAL_AUDIT.md)
+- [Implementation report](docs/IMPLEMENTATION_REPORT.md)
+- [Test report](docs/TEST_REPORT.md)
+- [API test results](docs/API_TEST_RESULTS.md)
+- [Deployment guide](docs/DEPLOYMENT_GUIDE.md)
 
 ## Khởi chạy nhanh (Windows PowerShell)
 
@@ -31,8 +36,8 @@ Hệ thống quản lý vận tải (TMS), quản lý kho (WMS) và IoT theo ki�
    .\scripts\start-backend.ps1
    ```
    - Health: `http://localhost:8080/actuator/health`
-   - Swagger UI: `http://localhost:8080/swagger-ui.html`
-   - Tài khoản dev mặc định (từ `DevBootstrapRunner`, có thể đổi qua env): `admin` / `wh_manager` / `wh_staff` / `dispatcher` / `driver1` / `iot_viewer`.
+   - Swagger UI (development profile only): `http://localhost:8080/swagger-ui.html` (disabled by default in production).
+   - `DevBootstrapRunner` chỉ tạo tài khoản nếu bật `APP_SEED_DEMO_USERS` và cung cấp rõ `APP_DEFAULT_ADMIN_PASSWORD` cùng `APP_DEFAULT_DEMO_PASSWORD`; không có mật khẩu mặc định trong source.
 4. **Chạy Frontend:**
    ```powershell
    cd frontend

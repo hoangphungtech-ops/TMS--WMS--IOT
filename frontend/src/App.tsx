@@ -15,20 +15,20 @@ import { AlertsPage } from './pages/AlertsPage';
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, logout } = useAuth();
   const nav = [
-    { to: '/', label: 'Dashboard', icon: <LayoutDashboard size={16} /> },
-    { to: '/warehouses', label: 'Warehouses', icon: <Warehouse size={16} /> },
-    { to: '/inventory', label: 'Inventory', icon: <Box size={16} /> },
-    { to: '/transport', label: 'Transport', icon: <Truck size={16} /> },
-    { to: '/fleet', label: 'Fleet & Drivers', icon: <Activity size={16} /> },
-    { to: '/tracking', label: 'Live Tracking', icon: <MapPin size={16} /> },
-    { to: '/iot', label: 'IoT & RFID', icon: <Radio size={16} /> },
-    { to: '/alerts', label: 'Alerts', icon: <AlertTriangle size={16} /> },
+    { to: '/', label: 'Dashboard', icon: <LayoutDashboard size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER'] },
+    { to: '/warehouses', label: 'Warehouses', icon: <Warehouse size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER'] },
+    { to: '/inventory', label: 'Inventory', icon: <Box size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER'] },
+    { to: '/transport', label: 'Transport', icon: <Truck size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER', 'IOT_VIEWER'] },
+    { to: '/fleet', label: 'Fleet & Drivers', icon: <Activity size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER'] },
+    { to: '/tracking', label: 'Live Tracking', icon: <MapPin size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'IOT_VIEWER', 'DRIVER'] },
+    { to: '/iot', label: 'IoT & RFID', icon: <Radio size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'IOT_VIEWER'] },
+    { to: '/alerts', label: 'Alerts', icon: <AlertTriangle size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'DISPATCHER', 'IOT_VIEWER'] },
   ];
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand"><Truck size={20} /> TMS-WMS-IoT</div>
-        {nav.map((n) => (
+        {nav.filter((n) => n.roles.some((role) => user?.roles.includes(role))).map((n) => (
           <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
             {n.icon}<span>{n.label}</span>
           </NavLink>
@@ -47,10 +47,13 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   );
 };
 
-const Protected: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const Protected: React.FC<{ children: React.ReactNode; roles: string[] }> = ({ children, roles }) => {
   const { user, loading } = useAuth();
   if (loading) return <div style={{ padding: 40 }}>Loading...</div>;
   if (!user) return <Navigate to="/login" replace />;
+  if (!roles.some((role) => user.roles.includes(role))) {
+    return <div role="alert" style={{ padding: 40 }}>You do not have permission to access this page.</div>;
+  }
   return <Shell>{children}</Shell>;
 };
 
@@ -59,14 +62,14 @@ export const App: React.FC = () => (
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/" element={<Protected><DashboardPage /></Protected>} />
-        <Route path="/warehouses" element={<Protected><WarehousesPage /></Protected>} />
-        <Route path="/inventory" element={<Protected><InventoryPage /></Protected>} />
-        <Route path="/transport" element={<Protected><TransportPage /></Protected>} />
-        <Route path="/fleet" element={<Protected><FleetPage /></Protected>} />
-        <Route path="/tracking" element={<Protected><TrackingPage /></Protected>} />
-        <Route path="/iot" element={<Protected><IotPage /></Protected>} />
-        <Route path="/alerts" element={<Protected><AlertsPage /></Protected>} />
+        <Route path="/" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER']}><DashboardPage /></Protected>} />
+        <Route path="/warehouses" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER']}><WarehousesPage /></Protected>} />
+        <Route path="/inventory" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER']}><InventoryPage /></Protected>} />
+        <Route path="/transport" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER', 'IOT_VIEWER']}><TransportPage /></Protected>} />
+        <Route path="/fleet" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER']}><FleetPage /></Protected>} />
+        <Route path="/tracking" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'IOT_VIEWER', 'DRIVER']}><TrackingPage /></Protected>} />
+        <Route path="/iot" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'IOT_VIEWER']}><IotPage /></Protected>} />
+        <Route path="/alerts" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'DISPATCHER', 'IOT_VIEWER']}><AlertsPage /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

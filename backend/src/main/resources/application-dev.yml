@@ -18,8 +18,8 @@ spring:
 app:
   bootstrap:
     seed-demo-users: ${APP_SEED_DEMO_USERS:true}
-    default-admin-password: ${APP_DEFAULT_ADMIN_PASSWORD:Admin@123456}
-    default-demo-password: ${APP_DEFAULT_DEMO_PASSWORD:Demo@123456}
+    default-admin-password: ${APP_DEFAULT_ADMIN_PASSWORD:}
+    default-demo-password: ${APP_DEFAULT_DEMO_PASSWORD:}
 
 logging:
   level:

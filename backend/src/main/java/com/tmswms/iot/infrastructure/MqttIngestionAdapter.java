@@ -82,6 +82,11 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
+        if (message.getPayload().length == 0) {
+            log.debug("Ignoring empty MQTT payload on topic {}", topic);
+            return;
+        }
+
         String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
         try {
             if (topic.endsWith("/scan")) {
