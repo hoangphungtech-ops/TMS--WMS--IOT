@@ -3,7 +3,7 @@ package com.tmswms.common.util;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.UUID;
 
 public final class CodeGenerator {
 
@@ -14,7 +14,7 @@ public final class CodeGenerator {
     }
 
     public static String generate(String prefix) {
-        int rand = ThreadLocalRandom.current().nextInt(100, 1000);
-        return prefix + "-" + TS.format(Instant.now()) + "-" + rand;
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+        return prefix + "-" + TS.format(Instant.now()) + "-" + suffix;
     }
 }

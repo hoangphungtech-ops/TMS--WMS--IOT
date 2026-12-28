@@ -1,6 +1,6 @@
 import React from 'react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
-import { Activity, AlertTriangle, Box, LayoutDashboard, LogOut, MapPin, Radio, Truck, Warehouse } from 'lucide-react';
+import { Activity, AlertTriangle, Box, LayoutDashboard, LogOut, MapPin, Radio, Thermometer, Truck, Warehouse } from 'lucide-react';
 import { AuthProvider, useAuth } from './lib/auth';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -10,6 +10,7 @@ import { FleetPage } from './pages/FleetPage';
 import { TransportPage } from './pages/TransportPage';
 import { TrackingPage } from './pages/TrackingPage';
 import { IotPage } from './pages/IotPage';
+import { TemperaturePage } from './pages/TemperaturePage';
 import { AlertsPage } from './pages/AlertsPage';
 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -21,6 +22,7 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     { to: '/transport', label: 'Transport', icon: <Truck size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER', 'IOT_VIEWER'] },
     { to: '/fleet', label: 'Fleet & Drivers', icon: <Activity size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER'] },
     { to: '/tracking', label: 'Live Tracking', icon: <MapPin size={16} />, roles: ['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'IOT_VIEWER', 'DRIVER'] },
+    { to: '/temperature', label: 'Temperature', icon: <Thermometer size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER'] },
     { to: '/iot', label: 'IoT & RFID', icon: <Radio size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'IOT_VIEWER'] },
     { to: '/alerts', label: 'Alerts', icon: <AlertTriangle size={16} />, roles: ['ADMIN', 'WAREHOUSE_MANAGER', 'DISPATCHER', 'IOT_VIEWER'] },
   ];
@@ -68,6 +70,7 @@ export const App: React.FC = () => (
         <Route path="/transport" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER', 'IOT_VIEWER']}><TransportPage /></Protected>} />
         <Route path="/fleet" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'DRIVER']}><FleetPage /></Protected>} />
         <Route path="/tracking" element={<Protected roles={['ADMIN', 'DISPATCHER', 'WAREHOUSE_MANAGER', 'IOT_VIEWER', 'DRIVER']}><TrackingPage /></Protected>} />
+        <Route path="/temperature" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF', 'DISPATCHER', 'IOT_VIEWER']}><TemperaturePage /></Protected>} />
         <Route path="/iot" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'IOT_VIEWER']}><IotPage /></Protected>} />
         <Route path="/alerts" element={<Protected roles={['ADMIN', 'WAREHOUSE_MANAGER', 'DISPATCHER', 'IOT_VIEWER']}><AlertsPage /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />

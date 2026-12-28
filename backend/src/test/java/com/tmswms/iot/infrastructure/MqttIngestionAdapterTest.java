@@ -2,6 +2,7 @@ package com.tmswms.iot.infrastructure;
 
 import com.tmswms.config.MqttProperties;
 import com.tmswms.iot.application.IotService;
+import jakarta.validation.Validator;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -18,7 +19,8 @@ class MqttIngestionAdapterTest {
         );
         IotService iotService = mock(IotService.class);
         ObjectMapper objectMapper = mock(ObjectMapper.class);
-        MqttIngestionAdapter adapter = new MqttIngestionAdapter(properties, iotService, objectMapper);
+        Validator validator = mock(Validator.class);
+        MqttIngestionAdapter adapter = new MqttIngestionAdapter(properties, iotService, objectMapper, validator);
 
         adapter.messageArrived("tmswms/v1/HCM01/devices/audit/status", new MqttMessage());
 

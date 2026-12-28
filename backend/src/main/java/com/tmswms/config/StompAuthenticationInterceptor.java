@@ -25,6 +25,7 @@ public class StompAuthenticationInterceptor implements ChannelInterceptor {
     private static final String BEARER_PREFIX = "Bearer ";
     private static final Map<String, Set<String>> TOPIC_ROLES = Map.of(
             "/topic/iot/rfid", Set.of("ROLE_ADMIN", "ROLE_WAREHOUSE_MANAGER", "ROLE_WAREHOUSE_STAFF", "ROLE_IOT_VIEWER"),
+            "/topic/iot/temperature", Set.of("ROLE_ADMIN", "ROLE_WAREHOUSE_MANAGER", "ROLE_WAREHOUSE_STAFF", "ROLE_DISPATCHER", "ROLE_IOT_VIEWER"),
             "/topic/tracking/gps", Set.of("ROLE_ADMIN", "ROLE_DISPATCHER", "ROLE_WAREHOUSE_MANAGER", "ROLE_IOT_VIEWER", "ROLE_DRIVER"),
             "/topic/alerts", Set.of("ROLE_ADMIN", "ROLE_WAREHOUSE_MANAGER", "ROLE_DISPATCHER", "ROLE_IOT_VIEWER")
     );

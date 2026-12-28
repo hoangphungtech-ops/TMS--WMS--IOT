@@ -6,5 +6,6 @@ topic readwrite tmswms/v1/#
 user tmswms_device
 topic write tmswms/v1/+/rfid/+/scan
 topic write tmswms/v1/+/gps/+/telemetry
+topic write tmswms/v1/+/temperature/+/telemetry
 topic write tmswms/v1/+/devices/+/status
 topic read tmswms/v1/+/devices/+/cmd

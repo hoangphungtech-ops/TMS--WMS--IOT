@@ -17,9 +17,11 @@ import com.tmswms.iot.domain.IotAlert;
 import com.tmswms.iot.domain.IotDevice;
 import com.tmswms.iot.domain.IotEnums.*;
 import com.tmswms.iot.domain.RfidScanEvent;
+import com.tmswms.iot.domain.TemperatureTelemetry;
 import com.tmswms.iot.infrastructure.IotAlertRepository;
 import com.tmswms.iot.infrastructure.IotDeviceRepository;
 import com.tmswms.iot.infrastructure.RfidScanEventRepository;
+import com.tmswms.iot.infrastructure.TemperatureTelemetryRepository;
 import com.tmswms.tracking.api.TrackingDtos.TelemetryPointResponse;
 import com.tmswms.tracking.application.TrackingService;
 import com.tmswms.tracking.domain.Geofence;
@@ -48,6 +50,7 @@ public class IotService {
 
     private final IotDeviceRepository deviceRepository;
     private final RfidScanEventRepository rfidRepository;
+    private final TemperatureTelemetryRepository temperatureRepository;
     private final IotAlertRepository alertRepository;
     private final WarehouseService warehouseService;
     private final InventoryService inventoryService;
@@ -63,6 +66,7 @@ public class IotService {
     public IotService(
             IotDeviceRepository deviceRepository,
             RfidScanEventRepository rfidRepository,
+            TemperatureTelemetryRepository temperatureRepository,
             IotAlertRepository alertRepository,
             WarehouseService warehouseService,
             InventoryService inventoryService,
@@ -77,6 +81,7 @@ public class IotService {
     ) {
         this.deviceRepository = deviceRepository;
         this.rfidRepository = rfidRepository;
+        this.temperatureRepository = temperatureRepository;
         this.alertRepository = alertRepository;
         this.warehouseService = warehouseService;
         this.inventoryService = inventoryService;
@@ -233,6 +238,115 @@ public class IotService {
         }
 
         return new IngestResult("PROCESSED", messageId, "GPS telemetry recorded");
+    }
+
+    // ---- Temperature Ingestion (Idempotent + Configurable Threshold + Dedup Alert) ----
+    @Transactional
+    public IngestResult ingestTemperature(TemperatureIngestRequest req) {
+        if (req == null || req.deviceId() == null || req.deviceId().isBlank()) {
+            throw ApiException.badRequest("deviceId is required");
+        }
+        if (req.messageId() == null || req.messageId().isBlank()) {
+            throw ApiException.badRequest("messageId is required");
+        }
+        if (req.temperatureC() == null) {
+            throw ApiException.badRequest("temperatureC is required");
+        }
+        double tempVal = req.temperatureC().doubleValue();
+        if (Double.isNaN(tempVal) || Double.isInfinite(tempVal) || tempVal < -55.0 || tempVal > 125.0) {
+            throw ApiException.badRequest("temperatureC out of valid DS18B20 range [-55, 125]: " + req.temperatureC());
+        }
+        if (req.humidityPct() != null) {
+            double hum = req.humidityPct().doubleValue();
+            if (hum < 0.0 || hum > 100.0) {
+                throw ApiException.badRequest("humidityPct out of valid range [0, 100]: " + req.humidityPct());
+            }
+        }
+
+        String deviceId = req.deviceId().trim();
+        String messageId = req.messageId().trim();
+        if (temperatureRepository.findByDeviceIdAndMessageId(deviceId, messageId).isPresent()) {
+            return new IngestResult("DUPLICATE", messageId, "Temperature telemetry already ingested");
+        }
+
+        IotDevice device = deviceRepository.findByDeviceId(deviceId).orElse(null);
+        Warehouse wh = device != null ? device.getWarehouse() : null;
+        Vehicle vehicle = device != null ? device.getVehicle() : null;
+        Instant nowUtc = Instant.now();
+        if (device != null) {
+            device.setStatus(DeviceStatus.ONLINE);
+            device.setLastHeartbeatAt(nowUtc);
+            deviceRepository.save(device);
+        }
+
+        double minC = iotProperties.tempMinC();
+        double maxC = iotProperties.tempMaxC();
+        boolean outOfRange = tempVal < minC || tempVal > maxC;
+
+        TemperatureTelemetry entity = new TemperatureTelemetry();
+        entity.setDeviceId(deviceId);
+        entity.setMessageId(messageId);
+        entity.setWarehouse(wh);
+        entity.setVehicle(vehicle);
+        entity.setZoneCode(req.zoneCode());
+        entity.setTemperatureC(req.temperatureC());
+        entity.setHumidityPct(req.humidityPct());
+        entity.setSensorType(req.sensorType() != null && !req.sensorType().isBlank()
+                ? req.sensorType().trim().toUpperCase() : "DS18B20");
+        entity.setThresholdMinC(BigDecimal.valueOf(minC));
+        entity.setThresholdMaxC(BigDecimal.valueOf(maxC));
+        entity.setOutOfRange(outOfRange);
+        entity.setRecordedAt(req.recordedAt() != null ? req.recordedAt() : nowUtc);
+        entity.setReceivedAt(nowUtc);
+        try {
+            entity.setRawPayload(objectMapper.writeValueAsString(req));
+        } catch (Exception ignored) {}
+
+        TemperatureTelemetry saved = temperatureRepository.save(entity);
+        messagingTemplate.convertAndSend("/topic/iot/temperature", TemperatureTelemetryResponse.from(saved));
+
+        if (outOfRange) {
+            Instant cooldownStart = nowUtc.minusSeconds(iotProperties.tempAlertCooldownSeconds());
+            boolean recentlyAlerted = alertRepository.existsByDeviceIdAndAlertTypeAndResolvedAtIsNullAndCreatedAtAfter(
+                    deviceId, AlertType.TEMPERATURE_OUT_OF_RANGE, cooldownStart);
+            if (!recentlyAlerted) {
+                raiseAlert(deviceId, vehicle, wh, AlertType.TEMPERATURE_OUT_OF_RANGE, AlertSeverity.CRITICAL,
+                        "Temperature out of range",
+                        String.format("Device %s reported %.2f°C (allowed range %.2f°C – %.2f°C).",
+                                deviceId, tempVal, minC, maxC));
+            } else {
+                log.debug("Suppressed duplicate TEMPERATURE_OUT_OF_RANGE alert for {} within {}s cooldown",
+                        deviceId, iotProperties.tempAlertCooldownSeconds());
+            }
+            return new IngestResult("OUT_OF_RANGE", messageId,
+                    String.format("Temperature %.2f°C outside [%.2f, %.2f]", tempVal, minC, maxC));
+        }
+        return new IngestResult("PROCESSED", messageId, "Temperature telemetry recorded");
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<TemperatureTelemetryResponse> listTemperatureReadings(
+            String deviceId, Instant from, Instant to, Pageable pageable
+    ) {
+        String normalizedDevice = (deviceId != null && !deviceId.isBlank()) ? deviceId.trim() : null;
+        return PageResponse.from(temperatureRepository.search(normalizedDevice, from, to, pageable)
+                .map(TemperatureTelemetryResponse::from));
+    }
+
+    @Transactional(readOnly = true)
+    public List<TemperatureTelemetryResponse> latestTemperaturePerDevice() {
+        return temperatureRepository.findLatestPerDevice().stream()
+                .map(TemperatureTelemetryResponse::from)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public TemperatureThresholdResponse getTemperatureThresholds() {
+        return new TemperatureThresholdResponse(
+                iotProperties.tempMinC(),
+                iotProperties.tempMaxC(),
+                iotProperties.tempAlertCooldownSeconds()
+        );
     }
 
     // ---- Heartbeat & LWT ----

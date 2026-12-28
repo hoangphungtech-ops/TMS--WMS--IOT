@@ -69,6 +69,14 @@ class StompAuthenticationInterceptorTest {
                 StompHeaderAccessor.wrap(interceptor.preSend(
                         subscribeMessage("/topic/tracking/gps", driver), null)).getDestination());
 
+        Authentication iotViewer = authentication("IOT_VIEWER");
+        assertEquals("/topic/iot/temperature",
+                StompHeaderAccessor.wrap(interceptor.preSend(
+                        subscribeMessage("/topic/iot/temperature", iotViewer), null)).getDestination());
+
+        assertThrows(AccessDeniedException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/iot/temperature", driver), null));
+
         assertThrows(AccessDeniedException.class,
                 () -> interceptor.preSend(subscribeMessage("/topic/alerts", driver), null));
         assertThrows(AccessDeniedException.class,

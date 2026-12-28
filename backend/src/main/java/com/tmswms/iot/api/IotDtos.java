@@ -4,6 +4,9 @@ import com.tmswms.iot.domain.IotAlert;
 import com.tmswms.iot.domain.IotDevice;
 import com.tmswms.iot.domain.IotEnums.*;
 import com.tmswms.iot.domain.RfidScanEvent;
+import com.tmswms.iot.domain.TemperatureTelemetry;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -94,6 +97,40 @@ public final class IotDtos {
     ) {}
 
     public record IngestResult(String status, String messageId, String detail) {}
+
+    public record TemperatureIngestRequest(
+            @NotBlank @Size(max = 100) String messageId,
+            @NotBlank @Size(max = 64) String deviceId,
+            @NotNull @DecimalMin("-55.0") @DecimalMax("125.0") BigDecimal temperatureC,
+            @DecimalMin("0.0") @DecimalMax("100.0") BigDecimal humidityPct,
+            @Size(max = 40) String zoneCode,
+            @Size(max = 30) String sensorType,
+            Instant recordedAt
+    ) {}
+
+    public record TemperatureTelemetryResponse(
+            Long id, String deviceId, String messageId, Long warehouseId, Long vehicleId,
+            String zoneCode, BigDecimal temperatureC, BigDecimal humidityPct,
+            String sensorType, BigDecimal thresholdMinC, BigDecimal thresholdMaxC,
+            boolean outOfRange, Instant recordedAt, Instant receivedAt
+    ) {
+        public static TemperatureTelemetryResponse from(TemperatureTelemetry t) {
+            return new TemperatureTelemetryResponse(
+                    t.getId(), t.getDeviceId(), t.getMessageId(),
+                    t.getWarehouse() != null ? t.getWarehouse().getId() : null,
+                    t.getVehicle() != null ? t.getVehicle().getId() : null,
+                    t.getZoneCode(), t.getTemperatureC(), t.getHumidityPct(),
+                    t.getSensorType(), t.getThresholdMinC(), t.getThresholdMaxC(),
+                    t.isOutOfRange(), t.getRecordedAt(), t.getReceivedAt()
+            );
+        }
+    }
+
+    public record TemperatureThresholdResponse(
+            double minC,
+            double maxC,
+            long alertCooldownSeconds
+    ) {}
 
     public record AlertResponse(
             Long id, String alertCode, String deviceId, Long vehicleId, Long shipmentId,

@@ -22,6 +22,12 @@ app:
       expiration-seconds: 3600
   mqtt:
     enabled: false
+  iot:
+    overspeed-kmh: 80.0
+    heartbeat-timeout-seconds: 180
+    temp-min-c: 2.0
+    temp-max-c: 8.0
+    temp-alert-cooldown-seconds: 300
   bootstrap:
     seed-demo-users: false
 

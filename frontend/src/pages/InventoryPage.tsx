@@ -41,6 +41,15 @@ export const InventoryPage: React.FC = () => {
   };
 
   useEffect(() => { load().catch((e) => setErr(e.message)); }, []);
+  useEffect(() => {
+    if (!form.warehouseId) return;
+    apiRequest<Bin[]>(`/api/v1/warehouses/${form.warehouseId}/bins`)
+      .then((bList) => {
+        setBins(bList);
+        setForm((f) => ({ ...f, binId: bList.some((b) => String(b.id) === f.binId) ? f.binId : (bList[0] ? String(bList[0].id) : '') }));
+      })
+      .catch((e) => setErr(e.message));
+  }, [form.warehouseId]);
 
   const submitTx = async (e: React.FormEvent) => {
     e.preventDefault();

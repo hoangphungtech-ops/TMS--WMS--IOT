@@ -5,8 +5,11 @@ import com.tmswms.config.MqttProperties;
 import com.tmswms.iot.api.IotDtos.DeviceHeartbeatRequest;
 import com.tmswms.iot.api.IotDtos.GpsIngestRequest;
 import com.tmswms.iot.api.IotDtos.RfidIngestRequest;
+import com.tmswms.iot.api.IotDtos.TemperatureIngestRequest;
 import com.tmswms.iot.application.IotService;
 import jakarta.annotation.PreDestroy;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validator;
 import org.eclipse.paho.client.mqttv3.*;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.slf4j.Logger;
@@ -16,6 +19,11 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 @Component
 public class MqttIngestionAdapter implements MqttCallbackExtended {
@@ -25,14 +33,22 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
     private final MqttProperties properties;
     private final IotService iotService;
     private final ObjectMapper objectMapper;
-    private MqttClient client;
-    private final java.util.concurrent.ScheduledExecutorService retryExecutor =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
+    private final Validator validator;
+    private volatile MqttClient client;
+    private volatile boolean shuttingDown = false;
+    private final ScheduledExecutorService retryExecutor =
+            Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().factory());
 
-    public MqttIngestionAdapter(MqttProperties properties, IotService iotService, ObjectMapper objectMapper) {
+    public MqttIngestionAdapter(
+            MqttProperties properties,
+            IotService iotService,
+            ObjectMapper objectMapper,
+            Validator validator
+    ) {
         this.properties = properties;
         this.iotService = iotService;
         this.objectMapper = objectMapper;
+        this.validator = validator;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -60,12 +76,18 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
     }
 
     private void tryConnect(MqttConnectOptions options) {
+        if (shuttingDown || client == null || client.isConnected()) {
+            return;
+        }
+        long delayMs = properties.reconnectDelayMs() > 0 ? properties.reconnectDelayMs() : 5000L;
         try {
             client.connect(options);
             log.info("Connected to MQTT broker at {}", properties.brokerUrl());
         } catch (Exception ex) {
-            log.warn("MQTT connection failed, retrying in 10s: {}", ex.getMessage());
-            retryExecutor.schedule(() -> tryConnect(options), 10, java.util.concurrent.TimeUnit.SECONDS);
+            log.warn("MQTT connection failed, retrying in {}ms: {}", delayMs, ex.getMessage());
+            if (!shuttingDown && !retryExecutor.isShutdown()) {
+                retryExecutor.schedule(() -> tryConnect(options), delayMs, TimeUnit.MILLISECONDS);
+            }
         }
     }
 
@@ -76,9 +98,10 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
             String[] topics = new String[]{
                     "tmswms/v1/" + site + "/rfid/+/scan",
                     "tmswms/v1/" + site + "/gps/+/telemetry",
+                    "tmswms/v1/" + site + "/temperature/+/telemetry",
                     "tmswms/v1/" + site + "/devices/+/status"
             };
-            int[] qos = new int[]{properties.qos(), properties.qos(), properties.qos()};
+            int[] qos = new int[]{properties.qos(), properties.qos(), properties.qos(), properties.qos()};
             client.subscribe(topics, qos);
             log.info("MQTT subscribed (reconnect={}) to topics under site {}", reconnect, site);
         } catch (Exception ex) {
@@ -93,29 +116,55 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
-        if (message.getPayload().length == 0) {
+        if (message == null || message.getPayload() == null || message.getPayload().length == 0) {
             log.debug("Ignoring empty MQTT payload on topic {}", topic);
             return;
         }
 
         String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
         try {
-            if (topic.endsWith("/scan")) {
+            if (topic.contains("/rfid/") && topic.endsWith("/scan")) {
                 RfidIngestRequest req = objectMapper.readValue(payload, RfidIngestRequest.class);
+                if (!isValid(topic, req)) return;
                 var result = iotService.ingestRfid(req);
                 log.info("MQTT RFID [{}] -> {}", topic, result.status());
-            } else if (topic.endsWith("/telemetry")) {
+            } else if (topic.contains("/gps/") && topic.endsWith("/telemetry")) {
                 GpsIngestRequest req = objectMapper.readValue(payload, GpsIngestRequest.class);
+                if (!isValid(topic, req)) return;
                 var result = iotService.ingestGps(req);
                 log.info("MQTT GPS [{}] -> {}", topic, result.status());
-            } else if (topic.endsWith("/status")) {
+            } else if (topic.contains("/temperature/") && topic.endsWith("/telemetry")) {
+                TemperatureIngestRequest req = objectMapper.readValue(payload, TemperatureIngestRequest.class);
+                if (!isValid(topic, req)) return;
+                var result = iotService.ingestTemperature(req);
+                log.info("MQTT TEMP [{}] -> {}", topic, result.status());
+            } else if (topic.contains("/devices/") && topic.endsWith("/status")) {
                 DeviceHeartbeatRequest req = objectMapper.readValue(payload, DeviceHeartbeatRequest.class);
+                if (!isValid(topic, req)) return;
                 iotService.handleHeartbeat(req);
                 log.info("MQTT STATUS [{}] -> {} {}", topic, req.deviceId(), req.status());
+            } else {
+                log.debug("Ignoring unrecognized MQTT topic: {}", topic);
             }
         } catch (Exception ex) {
             log.error("Failed processing MQTT message on topic {}: {}", topic, ex.getMessage());
         }
+    }
+
+    private <T> boolean isValid(String topic, T dto) {
+        if (dto == null) {
+            log.warn("Rejected null MQTT payload on topic {}", topic);
+            return false;
+        }
+        Set<ConstraintViolation<T>> violations = validator.validate(dto);
+        if (!violations.isEmpty()) {
+            String msg = violations.stream()
+                    .map(v -> v.getPropertyPath() + " " + v.getMessage())
+                    .collect(Collectors.joining("; "));
+            log.warn("Rejected invalid MQTT payload on topic {}: {}", topic, msg);
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -125,6 +174,7 @@ public class MqttIngestionAdapter implements MqttCallbackExtended {
 
     @PreDestroy
     public void disconnect() {
+        shuttingDown = true;
         retryExecutor.shutdownNow();
         if (client != null && client.isConnected()) {
             try {
