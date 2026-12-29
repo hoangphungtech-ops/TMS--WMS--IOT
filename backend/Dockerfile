@@ -8,6 +8,7 @@ RUN mvn -q -B package -DskipTests
 
 FROM eclipse-temurin:25-jre-alpine
 WORKDIR /app
+RUN apk upgrade --no-cache
 RUN addgroup -S tmswms && adduser -S tmswms -G tmswms
 COPY --from=build /app/target/*.jar app.jar
 USER tmswms

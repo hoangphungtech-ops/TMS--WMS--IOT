@@ -22,7 +22,10 @@ services:
       start_period: 30s
 
   mosquitto:
-    image: eclipse-mosquitto:2
+    image: tms-wms-mosquitto:2
+    build:
+      context: ./mosquitto
+      dockerfile: Dockerfile
     container_name: tms-wms-mosquitto
     restart: unless-stopped
     profiles: ["iot", "full"]
