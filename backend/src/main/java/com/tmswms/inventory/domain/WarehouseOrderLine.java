@@ -31,6 +31,9 @@ public class WarehouseOrderLine extends BaseAuditableEntity {
     @Column(name = "processed_qty", nullable = false, precision = 15, scale = 3)
     private BigDecimal processedQty = BigDecimal.ZERO;
 
+    @Column(name = "reserved_qty", nullable = false, precision = 15, scale = 3)
+    private BigDecimal reservedQty = BigDecimal.ZERO;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "target_bin_id")
     private WarehouseBin targetBin;
@@ -50,6 +53,8 @@ public class WarehouseOrderLine extends BaseAuditableEntity {
     public void setExpectedQty(BigDecimal expectedQty) { this.expectedQty = expectedQty; }
     public BigDecimal getProcessedQty() { return processedQty; }
     public void setProcessedQty(BigDecimal processedQty) { this.processedQty = processedQty; }
+    public BigDecimal getReservedQty() { return reservedQty; }
+    public void setReservedQty(BigDecimal reservedQty) { this.reservedQty = reservedQty; }
     public WarehouseBin getTargetBin() { return targetBin; }
     public void setTargetBin(WarehouseBin targetBin) { this.targetBin = targetBin; }
     public OrderLineStatus getStatus() { return status; }

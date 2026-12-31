@@ -18,7 +18,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -90,7 +92,7 @@ public class WarehouseOrderService {
 
     @Transactional
     public WarehouseOrderResponse receiveOrder(Long id, OrderActionRequest req) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         requireType(order, OrderType.INBOUND);
         requireStatus(order, OrderStatus.DRAFT);
         if (req == null || req.binId() == null) {
@@ -112,7 +114,7 @@ public class WarehouseOrderService {
 
     @Transactional
     public WarehouseOrderResponse putawayOrder(Long id, OrderActionRequest req) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         requireType(order, OrderType.INBOUND);
         requireStatus(order, OrderStatus.RECEIVED);
         if (req == null || req.binId() == null) {
@@ -139,13 +141,26 @@ public class WarehouseOrderService {
 
     @Transactional
     public WarehouseOrderResponse pickOrder(Long id, OrderActionRequest req) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         requireType(order, OrderType.OUTBOUND);
         requireStatus(order, OrderStatus.DRAFT);
-        if (req != null && req.binId() != null) {
-            for (WarehouseOrderLine line : order.getLines()) {
-                line.setTargetBin(warehouseService.findBinEntity(req.binId()));
+        // Resolve and persist the actual reservation bin before acquiring stock locks.
+        for (WarehouseOrderLine line : order.getLines()) {
+            Long binId = req != null && req.binId() != null ? req.binId()
+                    : (line.getTargetBin() != null ? line.getTargetBin().getId() : null);
+            if (binId == null) {
+                throw ApiException.badRequest("Source binId is required to pick line " + line.getId());
             }
+            line.setTargetBin(warehouseService.findBinEntity(binId));
+            if (line.getReservedQty().signum() != 0) {
+                throw ApiException.conflict("Order line already has a reservation: " + line.getId());
+            }
+        }
+        // Stable lock order across multi-line orders limits deadlocks.
+        for (WarehouseOrderLine line : sortedLines(order)) {
+            inventoryService.reserveForOrder(order.getWarehouse().getId(), line.getTargetBin().getId(),
+                    line.getProduct().getId(), line.getLotNumber(), line.getExpectedQty());
+            line.setReservedQty(line.getExpectedQty());
         }
         order.setStatus(OrderStatus.PICKING);
         return WarehouseOrderResponse.from(orderRepository.save(order));
@@ -153,30 +168,34 @@ public class WarehouseOrderService {
 
     @Transactional
     public WarehouseOrderResponse packOrder(Long id) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         requireType(order, OrderType.OUTBOUND);
         requireStatus(order, OrderStatus.PICKING);
+        for (WarehouseOrderLine line : order.getLines()) {
+            requireFullReservation(line);
+        }
         order.setStatus(OrderStatus.PACKED);
         return WarehouseOrderResponse.from(orderRepository.save(order));
     }
 
     @Transactional
     public WarehouseOrderResponse dispatchOrder(Long id, OrderActionRequest req) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         requireType(order, OrderType.OUTBOUND);
         requireStatus(order, OrderStatus.PACKED);
         for (WarehouseOrderLine line : order.getLines()) {
-            Long binId = (req != null && req.binId() != null)
-                    ? req.binId()
-                    : (line.getTargetBin() != null ? line.getTargetBin().getId() : null);
-            if (binId == null) {
-                throw ApiException.badRequest("Source binId is required to dispatch line " + line.getId());
+            requireFullReservation(line);
+            if (req != null && req.binId() != null && !req.binId().equals(line.getTargetBin().getId())) {
+                throw ApiException.conflict("Dispatch bin differs from reserved bin for line " + line.getId());
             }
-            inventoryService.dispatch(new DispatchStockRequest(
-                    order.getWarehouse().getId(), binId, line.getProduct().getId(),
-                    line.getLotNumber(), line.getExpectedQty(),
+        }
+        for (WarehouseOrderLine line : sortedLines(order)) {
+            inventoryService.dispatchForOrder(new DispatchStockRequest(
+                    order.getWarehouse().getId(), line.getTargetBin().getId(), line.getProduct().getId(),
+                    line.getLotNumber(), line.getReservedQty(),
                     order.getOrderCode(), "Order dispatch", order.getOrderCode() + "-DSP-" + line.getId()
             ));
+            line.setReservedQty(BigDecimal.ZERO);
             line.setProcessedQty(line.getExpectedQty());
             line.setStatus(OrderLineStatus.COMPLETED);
         }
@@ -187,9 +206,30 @@ public class WarehouseOrderService {
 
     @Transactional
     public WarehouseOrderResponse cancelOrder(Long id) {
-        WarehouseOrder order = findOrderEntity(id);
+        WarehouseOrder order = findOrderForUpdate(id);
         if (order.getStatus() == OrderStatus.DISPATCHED || order.getStatus() == OrderStatus.PUTAWAY) {
             throw ApiException.conflict("Cannot cancel a completed order");
+        }
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            return WarehouseOrderResponse.from(order);
+        }
+        if (order.getOrderType() == OrderType.OUTBOUND
+                && (order.getStatus() == OrderStatus.PICKING || order.getStatus() == OrderStatus.PACKED)) {
+            // Old pre-migration orders have no owned reservation; cancel without releasing
+            // another order's stock. They must be recreated and picked again.
+            var reservedLines = order.getLines().stream()
+                    .filter(line -> line.getReservedQty().signum() > 0).toList();
+            for (WarehouseOrderLine line : reservedLines) {
+                if (line.getTargetBin() == null) {
+                    throw ApiException.conflict("Reserved bin missing for line " + line.getId());
+                }
+            }
+            reservedLines = reservedLines.stream().sorted(lineLockOrder()).toList();
+            for (WarehouseOrderLine line : reservedLines) {
+                inventoryService.releaseForOrder(order.getWarehouse().getId(), line.getTargetBin().getId(),
+                        line.getProduct().getId(), line.getLotNumber(), line.getReservedQty());
+                line.setReservedQty(BigDecimal.ZERO);
+            }
         }
         order.setStatus(OrderStatus.CANCELLED);
         return WarehouseOrderResponse.from(orderRepository.save(order));
@@ -206,6 +246,29 @@ public class WarehouseOrderService {
         return orderRepository.countByStatusIn(List.of(
                 OrderStatus.DRAFT, OrderStatus.RECEIVED, OrderStatus.PICKING, OrderStatus.PACKED
         ));
+    }
+
+    private WarehouseOrder findOrderForUpdate(Long id) {
+        return orderRepository.findForUpdate(id)
+                .orElseThrow(() -> ApiException.notFound("Warehouse order not found: " + id));
+    }
+
+    private static void requireFullReservation(WarehouseOrderLine line) {
+        if (line.getTargetBin() == null || line.getReservedQty().signum() <= 0
+                || line.getReservedQty().compareTo(line.getExpectedQty()) != 0) {
+            throw ApiException.conflict("Line has no full reservation; cancel and pick a new order: " + line.getId());
+        }
+    }
+
+    private static Comparator<WarehouseOrderLine> lineLockOrder() {
+        return Comparator.comparing((WarehouseOrderLine line) -> line.getTargetBin().getId())
+                .thenComparing(line -> line.getProduct().getId())
+                .thenComparing(line -> line.getLotNumber().trim().toUpperCase(java.util.Locale.ROOT))
+                .thenComparing(WarehouseOrderLine::getId);
+    }
+
+    private static List<WarehouseOrderLine> sortedLines(WarehouseOrder order) {
+        return order.getLines().stream().sorted(lineLockOrder()).toList();
     }
 
     private void requireType(WarehouseOrder order, OrderType expected) {

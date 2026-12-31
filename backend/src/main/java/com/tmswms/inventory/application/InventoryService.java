@@ -177,12 +177,44 @@ public class InventoryService {
                 req.referenceCode(), req.notes(), req.idempotencyKey());
     }
 
+    // Reservation methods are internal to the inventory module. The order service
+    // owns the per-line reservation and holds the order row lock.
+    @Transactional
+    void reserveForOrder(Long warehouseId, Long binId, Long productId, String lotNumber, BigDecimal quantity) {
+        lockExistingBalance(warehouseId, binId, productId, lotNumber).reserve(quantity);
+    }
+
+    @Transactional
+    void releaseForOrder(Long warehouseId, Long binId, Long productId, String lotNumber, BigDecimal quantity) {
+        lockExistingBalance(warehouseId, binId, productId, lotNumber).releaseReservation(quantity);
+    }
+
+    private StockBalance lockExistingBalance(Long warehouseId, Long binId, Long productId, String lotNumber) {
+        WarehouseBin bin = requireBinInWarehouse(binId, warehouseId);
+        Product product = findProductEntity(productId);
+        return stockBalanceRepository.findForUpdate(bin.getId(), product.getId(), normalizeLot(lotNumber))
+                .orElseThrow(() -> ApiException.unprocessable("INSUFFICIENT_STOCK",
+                        "No stock available for SKU " + product.getSku() + " in bin " + bin.getCode()));
+    }
+
     @Transactional
     public TransactionResponse dispatch(DispatchStockRequest req) {
+        return dispatchInternal(req, false);
+    }
+
+    @Transactional
+    TransactionResponse dispatchForOrder(DispatchStockRequest req) {
+        return dispatchInternal(req, true);
+    }
+
+    private TransactionResponse dispatchInternal(DispatchStockRequest req, boolean reserved) {
         String idempotencyKey = normalizeNullable(req.idempotencyKey());
         if (idempotencyKey != null) {
             Optional<InventoryMovement> existing = movementRepository.findByIdempotencyKey(idempotencyKey);
             if (existing.isPresent()) {
+                if (reserved) {
+                    throw ApiException.conflict("Order dispatch movement already exists");
+                }
                 return TransactionResponse.from(existing.get().getTransaction());
             }
         }
@@ -194,7 +226,11 @@ public class InventoryService {
         StockBalance balance = stockBalanceRepository.findForUpdate(fromBin.getId(), product.getId(), lot)
                 .orElseThrow(() -> ApiException.unprocessable("INSUFFICIENT_STOCK",
                         "No stock available for SKU " + product.getSku() + " in bin " + fromBin.getCode()));
-        balance.decrease(req.quantity());
+        if (reserved) {
+            balance.dispatchReserved(req.quantity());
+        } else {
+            balance.decrease(req.quantity());
+        }
         stockBalanceRepository.save(balance);
 
         InventoryTransaction tx = createTransaction(wh, TransactionType.DISPATCH, "DISPATCH",
