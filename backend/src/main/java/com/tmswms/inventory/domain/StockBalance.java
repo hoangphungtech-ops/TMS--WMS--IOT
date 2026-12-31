@@ -64,6 +64,39 @@ public class StockBalance extends BaseAuditableEntity {
         this.quantityOnHand = this.quantityOnHand.subtract(delta);
     }
 
+    public void reserve(BigDecimal delta) {
+        requirePositive(delta);
+        if (availableQuantity().compareTo(delta) < 0) {
+            throw ApiException.unprocessable("INSUFFICIENT_STOCK",
+                    "Insufficient available stock for SKU " + product.getSku()
+                            + " in bin " + bin.getCode());
+        }
+        quantityReserved = quantityReserved.add(delta);
+    }
+
+    public void releaseReservation(BigDecimal delta) {
+        requirePositive(delta);
+        if (quantityReserved.compareTo(delta) < 0) {
+            throw ApiException.conflict("Insufficient reserved stock");
+        }
+        quantityReserved = quantityReserved.subtract(delta);
+    }
+
+    public void dispatchReserved(BigDecimal delta) {
+        requirePositive(delta);
+        if (quantityOnHand.compareTo(delta) < 0 || quantityReserved.compareTo(delta) < 0) {
+            throw ApiException.conflict("Reserved stock no longer available");
+        }
+        releaseReservation(delta);
+        quantityOnHand = quantityOnHand.subtract(delta);
+    }
+
+    private static void requirePositive(BigDecimal delta) {
+        if (delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
+            throw ApiException.badRequest("Quantity must be positive");
+        }
+    }
+
     public Long getId() { return id; }
     public Warehouse getWarehouse() { return warehouse; }
     public void setWarehouse(Warehouse warehouse) { this.warehouse = warehouse; }
