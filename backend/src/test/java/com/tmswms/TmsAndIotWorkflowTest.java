@@ -64,6 +64,9 @@ class TmsAndIotWorkflowTest {
                 null, wh.id(), wh.address(), "Client A", "456 District 1",
                 new BigDecimal("10.7769"), new BigDecimal("106.7008"),
                 new BigDecimal("120"), new BigDecimal("1.2"), Priority.HIGH, null, "Fragile"));
+        final Long newShipmentId = shp.id();
+        org.junit.jupiter.api.Assertions.assertThrows(com.tmswms.common.exception.ApiException.class,
+                () -> transportService.updateShipmentStatus(newShipmentId, ShipmentStatus.DELIVERED, null));
         TripResponse trip = transportService.createTrip(new CreateTripRequest(
                 null, null, Instant.now(), Instant.now().plusSeconds(7200),
                 new BigDecimal("14.5"), null, "Morning route"));

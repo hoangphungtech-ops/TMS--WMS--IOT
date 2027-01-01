@@ -110,6 +110,10 @@ public class TransportService {
     @Transactional
     public ShipmentResponse updateShipmentStatus(Long id, ShipmentStatus status, String notes) {
         Shipment s = findShipmentEntity(id);
+        if (status != s.getStatus() && !canMove(s.getStatus(), status)) {
+            throw com.tmswms.common.exception.ApiException.conflict(
+                    "Invalid shipment status change: " + s.getStatus() + " -> " + status);
+        }
         s.setStatus(status);
         if (notes != null) s.setNotes(notes);
         if (status == ShipmentStatus.DELIVERED && s.getDeliveredAt() == null) {
@@ -118,12 +122,29 @@ public class TransportService {
         return ShipmentResponse.from(shipmentRepository.save(s));
     }
 
+    private static boolean canMove(ShipmentStatus from, ShipmentStatus to) {
+        return switch (from) {
+            case CREATED -> to == ShipmentStatus.PLANNED || to == ShipmentStatus.CANCELLED;
+            case PLANNED -> to == ShipmentStatus.ASSIGNED || to == ShipmentStatus.CANCELLED;
+            case ASSIGNED -> to == ShipmentStatus.PICKED_UP || to == ShipmentStatus.CANCELLED;
+            case PICKED_UP -> to == ShipmentStatus.IN_TRANSIT || to == ShipmentStatus.FAILED;
+            case IN_TRANSIT -> to == ShipmentStatus.DELIVERED || to == ShipmentStatus.FAILED;
+            case FAILED -> to == ShipmentStatus.PLANNED || to == ShipmentStatus.CANCELLED;
+            case DELIVERED, CANCELLED -> false;
+        };
+    }
+
     // ---- POD ----
     @Transactional
     public PodResponse recordPod(Long shipmentId, CreatePodRequest req) {
         Shipment s = findShipmentEntity(shipmentId);
         if (podRepository.findByShipmentId(shipmentId).isPresent()) {
             throw ApiException.conflict("Proof of delivery already exists for shipment: " + s.getShipmentCode());
+        }
+        if (s.getStatus() != ShipmentStatus.PICKED_UP && s.getStatus() != ShipmentStatus.IN_TRANSIT
+                && s.getStatus() != ShipmentStatus.DELIVERED) {
+            throw com.tmswms.common.exception.ApiException.conflict(
+                    "Proof of delivery not allowed in status " + s.getStatus());
         }
         DeliveryProof pod = new DeliveryProof();
         pod.setShipment(s);

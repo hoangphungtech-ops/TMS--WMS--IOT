@@ -1,0 +1,525 @@
+diff --git a/backend/src/main/java/com/tmswms/inventory/application/InventoryService.java b/backend/src/main/java/com/tmswms/inventory/application/InventoryService.java
+index 413fb11..a1fbe09 100644
+--- a/backend/src/main/java/com/tmswms/inventory/application/InventoryService.java
++++ b/backend/src/main/java/com/tmswms/inventory/application/InventoryService.java
+@@ -177,12 +177,44 @@ public class InventoryService {
+                 req.referenceCode(), req.notes(), req.idempotencyKey());
+     }
+ 
++    // Reservation methods are internal to the inventory module. The order service
++    // owns the per-line reservation and holds the order row lock.
++    @Transactional
++    void reserveForOrder(Long warehouseId, Long binId, Long productId, String lotNumber, BigDecimal quantity) {
++        lockExistingBalance(warehouseId, binId, productId, lotNumber).reserve(quantity);
++    }
++
++    @Transactional
++    void releaseForOrder(Long warehouseId, Long binId, Long productId, String lotNumber, BigDecimal quantity) {
++        lockExistingBalance(warehouseId, binId, productId, lotNumber).releaseReservation(quantity);
++    }
++
++    private StockBalance lockExistingBalance(Long warehouseId, Long binId, Long productId, String lotNumber) {
++        WarehouseBin bin = requireBinInWarehouse(binId, warehouseId);
++        Product product = findProductEntity(productId);
++        return stockBalanceRepository.findForUpdate(bin.getId(), product.getId(), normalizeLot(lotNumber))
++                .orElseThrow(() -> ApiException.unprocessable("INSUFFICIENT_STOCK",
++                        "No stock available for SKU " + product.getSku() + " in bin " + bin.getCode()));
++    }
++
+     @Transactional
+     public TransactionResponse dispatch(DispatchStockRequest req) {
++        return dispatchInternal(req, false);
++    }
++
++    @Transactional
++    TransactionResponse dispatchForOrder(DispatchStockRequest req) {
++        return dispatchInternal(req, true);
++    }
++
++    private TransactionResponse dispatchInternal(DispatchStockRequest req, boolean reserved) {
+         String idempotencyKey = normalizeNullable(req.idempotencyKey());
+         if (idempotencyKey != null) {
+             Optional<InventoryMovement> existing = movementRepository.findByIdempotencyKey(idempotencyKey);
+             if (existing.isPresent()) {
++                if (reserved) {
++                    throw ApiException.conflict("Order dispatch movement already exists");
++                }
+                 return TransactionResponse.from(existing.get().getTransaction());
+             }
+         }
+@@ -194,7 +226,11 @@ public class InventoryService {
+         StockBalance balance = stockBalanceRepository.findForUpdate(fromBin.getId(), product.getId(), lot)
+                 .orElseThrow(() -> ApiException.unprocessable("INSUFFICIENT_STOCK",
+                         "No stock available for SKU " + product.getSku() + " in bin " + fromBin.getCode()));
+-        balance.decrease(req.quantity());
++        if (reserved) {
++            balance.dispatchReserved(req.quantity());
++        } else {
++            balance.decrease(req.quantity());
++        }
+         stockBalanceRepository.save(balance);
+ 
+         InventoryTransaction tx = createTransaction(wh, TransactionType.DISPATCH, "DISPATCH",
+diff --git a/backend/src/main/java/com/tmswms/inventory/application/WarehouseOrderService.java b/backend/src/main/java/com/tmswms/inventory/application/WarehouseOrderService.java
+index fbd1776..78ad85d 100644
+--- a/backend/src/main/java/com/tmswms/inventory/application/WarehouseOrderService.java
++++ b/backend/src/main/java/com/tmswms/inventory/application/WarehouseOrderService.java
+@@ -18,7 +18,9 @@ import org.springframework.data.domain.Pageable;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
++import java.math.BigDecimal;
+ import java.time.Instant;
++import java.util.Comparator;
+ import java.util.List;
+ 
+ @Service
+@@ -90,7 +92,7 @@ public class WarehouseOrderService {
+ 
+     @Transactional
+     public WarehouseOrderResponse receiveOrder(Long id, OrderActionRequest req) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         requireType(order, OrderType.INBOUND);
+         requireStatus(order, OrderStatus.DRAFT);
+         if (req == null || req.binId() == null) {
+@@ -112,7 +114,7 @@ public class WarehouseOrderService {
+ 
+     @Transactional
+     public WarehouseOrderResponse putawayOrder(Long id, OrderActionRequest req) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         requireType(order, OrderType.INBOUND);
+         requireStatus(order, OrderStatus.RECEIVED);
+         if (req == null || req.binId() == null) {
+@@ -139,13 +141,26 @@ public class WarehouseOrderService {
+ 
+     @Transactional
+     public WarehouseOrderResponse pickOrder(Long id, OrderActionRequest req) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         requireType(order, OrderType.OUTBOUND);
+         requireStatus(order, OrderStatus.DRAFT);
+-        if (req != null && req.binId() != null) {
+-            for (WarehouseOrderLine line : order.getLines()) {
+-                line.setTargetBin(warehouseService.findBinEntity(req.binId()));
++        // Resolve and persist the actual reservation bin before acquiring stock locks.
++        for (WarehouseOrderLine line : order.getLines()) {
++            Long binId = req != null && req.binId() != null ? req.binId()
++                    : (line.getTargetBin() != null ? line.getTargetBin().getId() : null);
++            if (binId == null) {
++                throw ApiException.badRequest("Source binId is required to pick line " + line.getId());
+             }
++            line.setTargetBin(warehouseService.findBinEntity(binId));
++            if (line.getReservedQty().signum() != 0) {
++                throw ApiException.conflict("Order line already has a reservation: " + line.getId());
++            }
++        }
++        // Stable lock order across multi-line orders limits deadlocks.
++        for (WarehouseOrderLine line : sortedLines(order)) {
++            inventoryService.reserveForOrder(order.getWarehouse().getId(), line.getTargetBin().getId(),
++                    line.getProduct().getId(), line.getLotNumber(), line.getExpectedQty());
++            line.setReservedQty(line.getExpectedQty());
+         }
+         order.setStatus(OrderStatus.PICKING);
+         return WarehouseOrderResponse.from(orderRepository.save(order));
+@@ -153,30 +168,34 @@ public class WarehouseOrderService {
+ 
+     @Transactional
+     public WarehouseOrderResponse packOrder(Long id) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         requireType(order, OrderType.OUTBOUND);
+         requireStatus(order, OrderStatus.PICKING);
++        for (WarehouseOrderLine line : order.getLines()) {
++            requireFullReservation(line);
++        }
+         order.setStatus(OrderStatus.PACKED);
+         return WarehouseOrderResponse.from(orderRepository.save(order));
+     }
+ 
+     @Transactional
+     public WarehouseOrderResponse dispatchOrder(Long id, OrderActionRequest req) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         requireType(order, OrderType.OUTBOUND);
+         requireStatus(order, OrderStatus.PACKED);
+         for (WarehouseOrderLine line : order.getLines()) {
+-            Long binId = (req != null && req.binId() != null)
+-                    ? req.binId()
+-                    : (line.getTargetBin() != null ? line.getTargetBin().getId() : null);
+-            if (binId == null) {
+-                throw ApiException.badRequest("Source binId is required to dispatch line " + line.getId());
++            requireFullReservation(line);
++            if (req != null && req.binId() != null && !req.binId().equals(line.getTargetBin().getId())) {
++                throw ApiException.conflict("Dispatch bin differs from reserved bin for line " + line.getId());
+             }
+-            inventoryService.dispatch(new DispatchStockRequest(
+-                    order.getWarehouse().getId(), binId, line.getProduct().getId(),
+-                    line.getLotNumber(), line.getExpectedQty(),
++        }
++        for (WarehouseOrderLine line : sortedLines(order)) {
++            inventoryService.dispatchForOrder(new DispatchStockRequest(
++                    order.getWarehouse().getId(), line.getTargetBin().getId(), line.getProduct().getId(),
++                    line.getLotNumber(), line.getReservedQty(),
+                     order.getOrderCode(), "Order dispatch", order.getOrderCode() + "-DSP-" + line.getId()
+             ));
++            line.setReservedQty(BigDecimal.ZERO);
+             line.setProcessedQty(line.getExpectedQty());
+             line.setStatus(OrderLineStatus.COMPLETED);
+         }
+@@ -187,10 +206,31 @@ public class WarehouseOrderService {
+ 
+     @Transactional
+     public WarehouseOrderResponse cancelOrder(Long id) {
+-        WarehouseOrder order = findOrderEntity(id);
++        WarehouseOrder order = findOrderForUpdate(id);
+         if (order.getStatus() == OrderStatus.DISPATCHED || order.getStatus() == OrderStatus.PUTAWAY) {
+             throw ApiException.conflict("Cannot cancel a completed order");
+         }
++        if (order.getStatus() == OrderStatus.CANCELLED) {
++            return WarehouseOrderResponse.from(order);
++        }
++        if (order.getOrderType() == OrderType.OUTBOUND
++                && (order.getStatus() == OrderStatus.PICKING || order.getStatus() == OrderStatus.PACKED)) {
++            // Old pre-migration orders have no owned reservation; cancel without releasing
++            // another order's stock. They must be recreated and picked again.
++            var reservedLines = order.getLines().stream()
++                    .filter(line -> line.getReservedQty().signum() > 0).toList();
++            for (WarehouseOrderLine line : reservedLines) {
++                if (line.getTargetBin() == null) {
++                    throw ApiException.conflict("Reserved bin missing for line " + line.getId());
++                }
++            }
++            reservedLines = reservedLines.stream().sorted(lineLockOrder()).toList();
++            for (WarehouseOrderLine line : reservedLines) {
++                inventoryService.releaseForOrder(order.getWarehouse().getId(), line.getTargetBin().getId(),
++                        line.getProduct().getId(), line.getLotNumber(), line.getReservedQty());
++                line.setReservedQty(BigDecimal.ZERO);
++            }
++        }
+         order.setStatus(OrderStatus.CANCELLED);
+         return WarehouseOrderResponse.from(orderRepository.save(order));
+     }
+@@ -208,6 +248,29 @@ public class WarehouseOrderService {
+         ));
+     }
+ 
++    private WarehouseOrder findOrderForUpdate(Long id) {
++        return orderRepository.findForUpdate(id)
++                .orElseThrow(() -> ApiException.notFound("Warehouse order not found: " + id));
++    }
++
++    private static void requireFullReservation(WarehouseOrderLine line) {
++        if (line.getTargetBin() == null || line.getReservedQty().signum() <= 0
++                || line.getReservedQty().compareTo(line.getExpectedQty()) != 0) {
++            throw ApiException.conflict("Line has no full reservation; cancel and pick a new order: " + line.getId());
++        }
++    }
++
++    private static Comparator<WarehouseOrderLine> lineLockOrder() {
++        return Comparator.comparing((WarehouseOrderLine line) -> line.getTargetBin().getId())
++                .thenComparing(line -> line.getProduct().getId())
++                .thenComparing(line -> line.getLotNumber().trim().toUpperCase(java.util.Locale.ROOT))
++                .thenComparing(WarehouseOrderLine::getId);
++    }
++
++    private static List<WarehouseOrderLine> sortedLines(WarehouseOrder order) {
++        return order.getLines().stream().sorted(lineLockOrder()).toList();
++    }
++
+     private void requireType(WarehouseOrder order, OrderType expected) {
+         if (order.getOrderType() != expected) {
+             throw ApiException.badRequest("Order " + order.getOrderCode() + " must be of type " + expected);
+diff --git a/backend/src/main/java/com/tmswms/inventory/domain/StockBalance.java b/backend/src/main/java/com/tmswms/inventory/domain/StockBalance.java
+index 8d789cc..2a79555 100644
+--- a/backend/src/main/java/com/tmswms/inventory/domain/StockBalance.java
++++ b/backend/src/main/java/com/tmswms/inventory/domain/StockBalance.java
+@@ -64,6 +64,39 @@ public class StockBalance extends BaseAuditableEntity {
+         this.quantityOnHand = this.quantityOnHand.subtract(delta);
+     }
+ 
++    public void reserve(BigDecimal delta) {
++        requirePositive(delta);
++        if (availableQuantity().compareTo(delta) < 0) {
++            throw ApiException.unprocessable("INSUFFICIENT_STOCK",
++                    "Insufficient available stock for SKU " + product.getSku()
++                            + " in bin " + bin.getCode());
++        }
++        quantityReserved = quantityReserved.add(delta);
++    }
++
++    public void releaseReservation(BigDecimal delta) {
++        requirePositive(delta);
++        if (quantityReserved.compareTo(delta) < 0) {
++            throw ApiException.conflict("Insufficient reserved stock");
++        }
++        quantityReserved = quantityReserved.subtract(delta);
++    }
++
++    public void dispatchReserved(BigDecimal delta) {
++        requirePositive(delta);
++        if (quantityOnHand.compareTo(delta) < 0 || quantityReserved.compareTo(delta) < 0) {
++            throw ApiException.conflict("Reserved stock no longer available");
++        }
++        releaseReservation(delta);
++        quantityOnHand = quantityOnHand.subtract(delta);
++    }
++
++    private static void requirePositive(BigDecimal delta) {
++        if (delta == null || delta.compareTo(BigDecimal.ZERO) <= 0) {
++            throw ApiException.badRequest("Quantity must be positive");
++        }
++    }
++
+     public Long getId() { return id; }
+     public Warehouse getWarehouse() { return warehouse; }
+     public void setWarehouse(Warehouse warehouse) { this.warehouse = warehouse; }
+diff --git a/backend/src/main/java/com/tmswms/inventory/domain/WarehouseOrderLine.java b/backend/src/main/java/com/tmswms/inventory/domain/WarehouseOrderLine.java
+index 20f25dc..4513998 100644
+--- a/backend/src/main/java/com/tmswms/inventory/domain/WarehouseOrderLine.java
++++ b/backend/src/main/java/com/tmswms/inventory/domain/WarehouseOrderLine.java
+@@ -31,6 +31,9 @@ public class WarehouseOrderLine extends BaseAuditableEntity {
+     @Column(name = "processed_qty", nullable = false, precision = 15, scale = 3)
+     private BigDecimal processedQty = BigDecimal.ZERO;
+ 
++    @Column(name = "reserved_qty", nullable = false, precision = 15, scale = 3)
++    private BigDecimal reservedQty = BigDecimal.ZERO;
++
+     @ManyToOne(fetch = FetchType.LAZY)
+     @JoinColumn(name = "target_bin_id")
+     private WarehouseBin targetBin;
+@@ -50,6 +53,8 @@ public class WarehouseOrderLine extends BaseAuditableEntity {
+     public void setExpectedQty(BigDecimal expectedQty) { this.expectedQty = expectedQty; }
+     public BigDecimal getProcessedQty() { return processedQty; }
+     public void setProcessedQty(BigDecimal processedQty) { this.processedQty = processedQty; }
++    public BigDecimal getReservedQty() { return reservedQty; }
++    public void setReservedQty(BigDecimal reservedQty) { this.reservedQty = reservedQty; }
+     public WarehouseBin getTargetBin() { return targetBin; }
+     public void setTargetBin(WarehouseBin targetBin) { this.targetBin = targetBin; }
+     public OrderLineStatus getStatus() { return status; }
+diff --git a/backend/src/main/java/com/tmswms/inventory/infrastructure/WarehouseOrderRepository.java b/backend/src/main/java/com/tmswms/inventory/infrastructure/WarehouseOrderRepository.java
+index ea94e86..53ee64a 100644
+--- a/backend/src/main/java/com/tmswms/inventory/infrastructure/WarehouseOrderRepository.java
++++ b/backend/src/main/java/com/tmswms/inventory/infrastructure/WarehouseOrderRepository.java
+@@ -5,9 +5,18 @@ import com.tmswms.inventory.domain.InventoryEnums.OrderType;
+ import com.tmswms.inventory.domain.WarehouseOrder;
+ import org.springframework.data.domain.Page;
+ import org.springframework.data.domain.Pageable;
++import jakarta.persistence.LockModeType;
+ import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Lock;
++import org.springframework.data.jpa.repository.Query;
++import org.springframework.data.repository.query.Param;
++import java.util.Optional;
+ 
+ public interface WarehouseOrderRepository extends JpaRepository<WarehouseOrder, Long> {
++    @Lock(LockModeType.PESSIMISTIC_WRITE)
++    @Query("SELECT o FROM WarehouseOrder o WHERE o.id = :id")
++    Optional<WarehouseOrder> findForUpdate(@Param("id") Long id);
++
+     Page<WarehouseOrder> findByOrderTypeAndStatus(OrderType type, OrderStatus status, Pageable pageable);
+     Page<WarehouseOrder> findByOrderType(OrderType type, Pageable pageable);
+     long countByStatusIn(java.util.Collection<OrderStatus> statuses);
+diff --git a/backend/src/main/resources/db/migration/V4__warehouse_order_line_reservation.sql b/backend/src/main/resources/db/migration/V4__warehouse_order_line_reservation.sql
+new file mode 100644
+index 0000000..d635958
+--- /dev/null
++++ b/backend/src/main/resources/db/migration/V4__warehouse_order_line_reservation.sql
+@@ -0,0 +1,7 @@
++-- Track ownership of a reservation per outbound order line.
++-- Existing PICKING/PACKED orders have no reservation under the old implementation.
++-- Leave them at zero so they may be cancelled and recreated, never consume another order's hold.
++ALTER TABLE warehouse_order_lines
++    ADD COLUMN reserved_qty DECIMAL(15, 3) NOT NULL DEFAULT 0.000,
++    ADD CONSTRAINT chk_order_line_reserved_range
++        CHECK (reserved_qty >= 0 AND reserved_qty <= expected_qty);
+diff --git a/backend/src/test/java/com/tmswms/OrderReservationWorkflowTest.java b/backend/src/test/java/com/tmswms/OrderReservationWorkflowTest.java
+new file mode 100644
+index 0000000..fb09665
+--- /dev/null
++++ b/backend/src/test/java/com/tmswms/OrderReservationWorkflowTest.java
+@@ -0,0 +1,183 @@
++package com.tmswms;
++
++import com.tmswms.common.exception.ApiException;
++import com.tmswms.inventory.api.InventoryDtos.*;
++import com.tmswms.inventory.application.InventoryService;
++import com.tmswms.inventory.application.WarehouseOrderService;
++import com.tmswms.inventory.domain.InventoryEnums.OrderStatus;
++import com.tmswms.inventory.domain.InventoryEnums.OrderType;
++import com.tmswms.inventory.domain.InventoryEnums.TransactionType;
++import com.tmswms.warehouse.api.WarehouseDtos.*;
++import com.tmswms.warehouse.application.WarehouseService;
++import com.tmswms.warehouse.domain.ZoneType;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.data.domain.PageRequest;
++import org.springframework.test.context.ActiveProfiles;
++
++import java.math.BigDecimal;
++import java.util.List;
++import java.util.UUID;
++import java.util.concurrent.*;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++@SpringBootTest
++@ActiveProfiles("test")
++class OrderReservationWorkflowTest {
++
++    @Autowired WarehouseService warehouses;
++    @Autowired InventoryService inventory;
++    @Autowired WarehouseOrderService orders;
++
++    private record Fixture(long warehouse, long bin, long otherBin, long product) {}
++
++    private BigDecimal qty(String value) { return new BigDecimal(value); }
++
++    private Fixture fixture() {
++        String suffix = UUID.randomUUID().toString().substring(0, 8);
++        var warehouse = warehouses.createWarehouse(new CreateWarehouseRequest(
++                "WH-R-" + suffix, "Reservation test", "Test address", null, null, "Asia/Ho_Chi_Minh"));
++        var zone = warehouses.createZone(warehouse.id(),
++                new CreateZoneRequest("ST", "Storage", ZoneType.STORAGE));
++        var bin = warehouses.createBin(zone.id(),
++                new CreateBinRequest("A", "A", "01", "01", null, null));
++        var other = warehouses.createBin(zone.id(),
++                new CreateBinRequest("B", "B", "01", "01", null, null));
++        var product = inventory.createProduct(new CreateProductRequest(
++                "SKU-R-" + suffix, "Reservation product", null, null, "PCS",
++                null, null, null, null, BigDecimal.ZERO));
++        inventory.receive(new ReceiveStockRequest(warehouse.id(), bin.id(), product.id(),
++                "LOT-R", qty("10"), null, null, null, null, null));
++        return new Fixture(warehouse.id(), bin.id(), other.id(), product.id());
++    }
++
++    private long order(Fixture f, String quantity) {
++        return order(f, List.of(new OrderLineRequest(f.product(), "LOT-R", qty(quantity), f.bin())));
++    }
++
++    private long order(Fixture f, List<OrderLineRequest> lines) {
++        return orders.create(new CreateWarehouseOrderRequest(OrderType.OUTBOUND, f.warehouse(),
++                "Customer", null, null, null, lines)).id();
++    }
++
++    private void assertBalance(Fixture f, String onHand, String reserved, String available) {
++        var balance = inventory.listBalances(f.warehouse(), f.product(), f.bin(), false).getFirst();
++        assertEquals(0, qty(onHand).compareTo(balance.quantityOnHand()), "on hand");
++        assertEquals(0, qty(reserved).compareTo(balance.quantityReserved()), "reserved");
++        assertEquals(0, qty(available).compareTo(balance.availableQuantity()), "available");
++    }
++
++    @Test
++    void pickingReservesAndCancellationReleasesOnlyItsOwnHold() {
++        var f = fixture();
++        long first = order(f, "4");
++        long second = order(f, "3");
++        orders.pickOrder(first, null);
++        orders.pickOrder(second, null);
++        assertBalance(f, "10", "7", "3");
++
++        // Ordinary dispatch cannot take another order's reservation.
++        ApiException ex = assertThrows(ApiException.class, () -> inventory.dispatch(new DispatchStockRequest(
++                f.warehouse(), f.bin(), f.product(), "LOT-R", qty("4"), null, null, null)));
++        assertEquals("INSUFFICIENT_STOCK", ex.getErrorCode());
++
++        orders.packOrder(first);
++        orders.cancelOrder(first);
++        orders.cancelOrder(first); // repeat cancellation must not release the second order
++        assertBalance(f, "10", "3", "7");
++        orders.cancelOrder(second);
++        assertBalance(f, "10", "0", "10");
++        orders.cancelOrder(order(f, "2")); // draft had no reservation
++        assertBalance(f, "10", "0", "10");
++    }
++
++    @Test
++    void dispatchConsumesReservationExactlyOnceAndRejectsDifferentBin() {
++        var f = fixture();
++        long first = order(f, "6");
++        long second = order(f, "4");
++        orders.pickOrder(first, null);
++        orders.pickOrder(second, null);
++        orders.packOrder(first);
++        assertBalance(f, "10", "10", "0");
++        assertThrows(ApiException.class, () ->
++                orders.dispatchOrder(first, new OrderActionRequest(f.otherBin(), null)));
++        assertBalance(f, "10", "10", "0");
++        orders.dispatchOrder(first, null);
++        assertEquals(OrderStatus.DISPATCHED, orders.get(first).status());
++        assertBalance(f, "4", "4", "0");
++        assertThrows(ApiException.class, () -> orders.dispatchOrder(first, null));
++        assertThrows(ApiException.class, () -> orders.cancelOrder(first));
++        assertBalance(f, "4", "4", "0");
++        long dispatchMovements = inventory.listMovements(f.product(), PageRequest.of(0, 100))
++                .content().stream().filter(m -> m.transactionType() == TransactionType.DISPATCH).count();
++        assertEquals(1, dispatchMovements);
++        orders.packOrder(second);
++        orders.dispatchOrder(second, null);
++        assertBalance(f, "0", "0", "0");
++    }
++
++    @Test
++    void failedMultiLinePickingRollsBackEveryReservation() {
++        var f = fixture();
++        long id = order(f, List.of(
++                new OrderLineRequest(f.product(), "LOT-R", qty("6"), f.bin()),
++                new OrderLineRequest(f.product(), "LOT-R", qty("6"), f.bin())));
++        assertThrows(ApiException.class, () -> orders.pickOrder(id, null));
++        assertEquals(OrderStatus.DRAFT, orders.get(id).status());
++        assertBalance(f, "10", "0", "10");
++    }
++
++    @Test
++    void concurrentPickingSameOrderSucceedsOnlyOnce() throws Exception {
++        var f = fixture();
++        long id = order(f, "4");
++        assertEquals(1, race(() -> orders.pickOrder(id, null), () -> orders.pickOrder(id, null)));
++        assertEquals(OrderStatus.PICKING, orders.get(id).status());
++        assertBalance(f, "10", "4", "6");
++    }
++
++    @Test
++    void competingOrdersCannotOverReserveAndConcurrentDispatchIsOnceOnly() throws Exception {
++        var f = fixture();
++        long first = order(f, "6");
++        long second = order(f, "6");
++        assertEquals(1, race(() -> orders.pickOrder(first, null), () -> orders.pickOrder(second, null)));
++        assertBalance(f, "10", "6", "4");
++        long winner = orders.get(first).status() == OrderStatus.PICKING ? first : second;
++        long loser = winner == first ? second : first;
++        assertEquals(OrderStatus.DRAFT, orders.get(loser).status());
++        orders.packOrder(winner);
++        assertEquals(1, race(() -> orders.dispatchOrder(winner, null), () -> orders.dispatchOrder(winner, null)));
++        assertBalance(f, "4", "0", "4");
++    }
++
++    private int race(Runnable a, Runnable b) throws Exception {
++        ExecutorService pool = Executors.newFixedThreadPool(2);
++        CountDownLatch start = new CountDownLatch(1);
++        Callable<Boolean> first = contender(start, a);
++        Callable<Boolean> second = contender(start, b);
++        try {
++            Future<Boolean> fa = pool.submit(first);
++            Future<Boolean> fb = pool.submit(second);
++            start.countDown();
++            return (fa.get(15, TimeUnit.SECONDS) ? 1 : 0) + (fb.get(15, TimeUnit.SECONDS) ? 1 : 0);
++        } finally {
++            pool.shutdownNow();
++        }
++    }
++
++    private Callable<Boolean> contender(CountDownLatch start, Runnable task) {
++        return () -> {
++            start.await();
++            try {
++                task.run();
++                return true;
++            } catch (ApiException expected) {
++                return false;
++            }
++        };
++    }
++}
